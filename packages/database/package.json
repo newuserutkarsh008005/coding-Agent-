@@ -7,7 +7,7 @@
   "scripts": {
     "db:validate": "prisma validate",
     "db:migrate:deploy": "prisma migrate deploy",
-    "check": "prisma validate && tsc -p tsconfig.json --noEmit",
+    "check": "prisma validate && prisma generate && tsc -p tsconfig.json --noEmit",
     "build": "prisma generate && tsc -p tsconfig.json"
   },
   "dependencies": {
