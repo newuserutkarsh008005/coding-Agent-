@@ -92,7 +92,15 @@ test("workspace APIs enforce tenant roles and invitations are scoped, single-use
   const audit = await db.auditEvent.findFirst({ where: { workspaceId: workspace.id, targetId: invitation.id, action: "invitation.accepted" } });
   assert(audit);
 
-  await db.user.update({ where: { id: outsider.id }, data: { deactivatedAt: new Date() } });
+  const sessionToken = randomUUID();
+  await db.session.create({
+    data: { id: randomUUID(), userId: owner.id, token: sessionToken, expiresAt: new Date(Date.now() + 60_000) }
+  });
+  const deactivated = await invoke("POST", "/v1/me/deactivate", ownerUser);
+  assert.equal(deactivated.status, 200);
+  assert.equal((await db.user.findUniqueOrThrow({ where: { id: owner.id } })).deactivatedAt instanceof Date, true);
+  assert.equal(await db.session.count({ where: { userId: owner.id } }), 0);
+  assert(await db.auditEvent.findFirst({ where: { workspaceId: workspace.id, targetId: owner.id, action: "user.deactivated" } }));
   await db.$transaction(async (tx) => {
     await tx.auditEvent.deleteMany({ where: { workspaceId: workspace.id } });
     await tx.workspaceInvitation.deleteMany({ where: { workspaceId: workspace.id } });
@@ -105,3 +113,25 @@ test("workspace APIs enforce tenant roles and invitations are scoped, single-use
 });
 
 test.after(async () => db.$disconnect());
+
+test("GitHub OAuth initiation returns a provider authorization redirect", async (context) => {
+  try {
+    await db.$connect();
+  } catch {
+    context.skip("PostgreSQL is unavailable; CI runs this test with its disposable PostgreSQL service");
+    return;
+  }
+  process.env.BETTER_AUTH_URL ??= "http://localhost:3001";
+  process.env.BETTER_AUTH_SECRET ??= "ci-only-secret-that-is-at-least-32-characters-long";
+  process.env.GITHUB_CLIENT_ID ??= "ci-placeholder-client-id";
+  process.env.GITHUB_CLIENT_SECRET ??= "ci-placeholder-client-secret";
+  const { auth } = await import("../src/auth/config.ts");
+  const response = await auth.handler(new Request("http://localhost:3001/v1/auth/sign-in/social", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ provider: "github", callbackURL: "http://localhost:3001/" })
+  }));
+  assert.equal(response.status, 200);
+  const payload = await response.json() as { url?: string };
+  assert.match(payload.url ?? "", /^https:\/\/github\.com\/login\/oauth\/authorize/);
+});

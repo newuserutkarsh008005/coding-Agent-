@@ -9,7 +9,7 @@ Status: accepted for backend/database implementation, 2026-12-29
 - Keep OAuth sign-in separate from GitHub App installation. Disable implicit account linking; link an OAuth identity only through an authenticated, explicit flow.
 - Workspace roles are `OWNER`, `ADMIN`, and `MEMBER`. OWNER manages ownership and deletion, ADMIN manages members and projects, MEMBER can view and create authorized tasks. The backend authorizes every action against current membership; UI visibility is informational.
 - An organization owns workspaces. Projects belong to workspaces. Invitations are scoped to one workspace, one email address and one role, with expiry, one-time acceptance and revocation.
-- Account deletion and data retention require a dedicated policy before implementing deletion. Deactivation and session revocation are in Phase 1.
+- Deactivation immediately denies new API access and revokes all active sessions. Account deletion is a separate request, requires ownership transfer or organization closure, and is scheduled after a 30-day recovery window. At deletion, authentication records and personal profile data are purged; tenant-owned engineering/audit records are retained without the user's profile identity where required for workspace integrity. Do not promise legal retention periods until reviewed for launch jurisdictions.
 
 ## Consequences
 

@@ -26,6 +26,10 @@ jobs:
           --health-retries 5
     env:
       DATABASE_URL: postgresql://platform:platform@localhost:5432/platform_test
+      BETTER_AUTH_URL: http://localhost:3001
+      BETTER_AUTH_SECRET: ci-only-secret-that-is-at-least-32-characters-long
+      GITHUB_CLIENT_ID: ci-placeholder-client-id
+      GITHUB_CLIENT_SECRET: ci-placeholder-client-secret
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0

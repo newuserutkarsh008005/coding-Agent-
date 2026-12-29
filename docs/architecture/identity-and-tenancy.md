@@ -9,6 +9,7 @@ Status: Phase 0/1 design. The product requires GitHub sign-in and passwordless e
 - GitHub sign-in authenticates a user. GitHub App installation authorizes repository access; these are separate grants and must be checked independently.
 - Email addresses must be verified before account access or linking. Linking must not rely on an unverified email claim from either provider.
 - Session revocation, account deactivation, authentication-sensitive rate limits, and audit events are required in Phase 1.
+- Account deactivation immediately revokes active sessions and denies protected API access. Deletion follows the 30-day recovery and tenant-ownership rules in ADR 0003.
 - Brevo is the selected email delivery provider. Require an explicitly verified sender and server-held API credential; account recovery policy remains open. Do not send sign-in links through an unverified or paid provider by default.
 
 ## Resource hierarchy

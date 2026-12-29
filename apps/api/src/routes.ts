@@ -32,6 +32,25 @@ export async function handlePlatformRoute(
     });
     return true;
   }
+  if (url.pathname === "/v1/me/deactivate" && request.method === "POST") {
+    if (!user) {
+      sendJson(response, 401, requestId, { error: { code: "UNAUTHENTICATED", message: "Sign in required" }, meta: { requestId } });
+      return true;
+    }
+    await db.$transaction(async (tx) => {
+      await tx.user.update({ where: { id: user.id }, data: { deactivatedAt: new Date() } });
+      await tx.session.deleteMany({ where: { userId: user.id } });
+      const memberships = await tx.workspaceMember.findMany({ where: { userId: user.id }, select: { workspaceId: true } });
+      for (const membership of memberships) {
+        await tx.auditEvent.create({
+          data: { workspaceId: membership.workspaceId, actorUserId: user.id, action: "user.deactivated",
+            targetType: "user", targetId: user.id, requestId }
+        });
+      }
+    });
+    sendJson(response, 200, requestId, { data: { deactivated: true, sessionsRevoked: true }, meta: { requestId } });
+    return true;
+  }
   if (!user) {
     sendJson(response, 401, requestId, { error: { code: "UNAUTHENTICATED", message: "Sign in required" }, meta: { requestId } });
     return false;

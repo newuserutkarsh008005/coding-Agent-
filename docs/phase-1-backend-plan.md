@@ -1,6 +1,6 @@
 # Phase 1 backend and database work
 
-Status: in progress; Phase 1 is not complete. Better Auth is configured for GitHub and passwordless email, its handler is mounted at `/v1/auth/*`, the Brevo adapter is tested, and the reviewed Prisma schema/migration contains identity and tenant tables. The migration has not run against a database in this workspace, and no live sign-in or protected resource API is verified.
+Status: in progress; Phase 1 is not complete. Better Auth is configured for GitHub and passwordless email, its handler is mounted at `/v1/auth/*`, the Brevo adapter is tested, and the reviewed Prisma schema/migration contains identity and tenant tables. Email sign-in was verified manually; GitHub OAuth initiation and tenant lifecycle checks run in CI.
 
 1. Add the pinned Better Auth dependency and generate/review its Prisma schema with the selected GitHub and magic-link configuration. Create a reviewed additive migration. Keep Brevo API credentials out of source and logs.
 2. Implement API auth routes with database-backed sessions, explicit account linking, sign-out and session revocation. Verify email sender and GitHub OAuth configuration before live sign-in tests.
@@ -18,5 +18,6 @@ The frontend Phase 1 workstream is separate. Backend Phase 1 completion requires
 - GitHub Actions run `52531348695` completed successfully after commit `73c55d0`. It applied the migration and passed check, build, and test with auth configuration isolated from unit tests.
 - The user verified passwordless email sign-in against the configured database: the magic-link request returned success, the link opened the API callback, and `GET /v1/me` returned the authenticated account. The response was then changed to omit email; that privacy change is included in the passing run.
 - Added a PostgreSQL-backed API integration test covering workspace tenant denial, member role limits, invitation email ownership, single-use acceptance and audit creation. It skips when PostgreSQL is unavailable locally and runs in CI after the disposable service migration.
-- Real GitHub OAuth, session revocation, role mutation/removal, invitation email delivery/revocation/expiry, retention, and passing execution of the new tenant integration test remain open.
+- Extended CI integration coverage to invitation expiry/revocation, role promotion/demotion, member removal, account deactivation, session revocation, deactivation audit, and GitHub OAuth initiation.
+- Full GitHub OAuth callback with a real configured GitHub app and real invitation email delivery remain provider-level smoke checks. Account deletion scheduling remains open; deactivation and immediate session revocation are implemented.
 - The existing Phase 0 CI workflow applies all migrations to a disposable PostgreSQL service when these changes are pushed. A passing run will verify migration application, not the remaining Phase 1 behavior.
