@@ -75,6 +75,7 @@ test("workspace APIs enforce tenant roles and invitations are scoped, single-use
   await db.$transaction(async (tx) => {
     await tx.auditEvent.deleteMany({ where: { workspaceId: workspace.id } });
     await tx.workspaceInvitation.deleteMany({ where: { workspaceId: workspace.id } });
+    await tx.project.deleteMany({ where: { workspaceId: workspace.id } });
     await tx.workspaceMember.deleteMany({ where: { workspaceId: workspace.id } });
     await tx.workspace.delete({ where: { id: workspace.id } });
     await tx.organization.delete({ where: { id: organization.id } });
