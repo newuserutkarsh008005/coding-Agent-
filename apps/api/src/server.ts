@@ -1,7 +1,6 @@
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { randomUUID } from "node:crypto";
 import type { PrismaClient } from "@platform/database";
-import { handlePlatformRoute } from "./routes.ts";
 
 const MAX_REQUEST_ID_LENGTH = 128;
 
@@ -62,7 +61,9 @@ export function createApiServer(
       return;
     }
     if (database && request.url?.startsWith("/v1/") && request.url !== "/v1/health") {
-      void handlePlatformRoute(request, response, database, requestId).catch(() => {
+      void import("./routes.ts").then(({ handlePlatformRoute }) =>
+        handlePlatformRoute(request, response, database, requestId)
+      ).catch(() => {
         if (!response.headersSent) {
           response.writeHead(500, {
             "content-type": "application/json; charset=utf-8",
