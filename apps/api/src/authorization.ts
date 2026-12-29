@@ -2,8 +2,8 @@ import type { PrismaClient, WorkspaceRole } from "@platform/database";
 
 export type Role = WorkspaceRole;
 const permissions: Record<Role, ReadonlySet<string>> = {
-  OWNER: new Set(["workspace:read", "workspace:update", "workspace:delete", "members:read", "members:manage", "projects:read", "projects:manage", "invitations:manage"]),
-  ADMIN: new Set(["workspace:read", "workspace:update", "members:read", "members:manage", "projects:read", "projects:manage", "invitations:manage"]),
+  OWNER: new Set(["workspace:read", "workspace:update", "workspace:delete", "members:read", "members:manage", "projects:read", "projects:manage", "invitations:manage", "github:manage"]),
+  ADMIN: new Set(["workspace:read", "workspace:update", "members:read", "members:manage", "projects:read", "projects:manage", "invitations:manage", "github:manage"]),
   MEMBER: new Set(["workspace:read", "projects:read"])
 };
 

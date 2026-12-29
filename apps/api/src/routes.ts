@@ -5,9 +5,12 @@ import { authorizeWorkspace } from "./authorization.ts";
 import type { getCurrentUser as GetCurrentUser } from "./auth/session.ts";
 import { brevoConfigFromEnv, sendTransactionalEmail } from "./auth/brevo.ts";
 import { objectBody, readJson, sendJson, stringField } from "./http.ts";
+import { createInstallationToken, getAppInstallation, githubAppCredentials, githubJsonRequest, listInstallationRepositories } from "./github/app.ts";
 
 const roles = new Set<WorkspaceRole>(["OWNER", "ADMIN", "MEMBER"]);
 const slugPattern = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
+const safeGitRef = (ref: string) => /^[A-Za-z0-9._/-]+$/.test(ref) && !ref.startsWith("/") && !ref.endsWith("/")
+  && !ref.includes("..") && !ref.includes("//") && !ref.includes("@{") && !ref.endsWith(".") && !ref.endsWith(".lock");
 
 export async function handlePlatformRoute(
   request: IncomingMessage,
@@ -54,6 +57,318 @@ export async function handlePlatformRoute(
   if (!user) {
     sendJson(response, 401, requestId, { error: { code: "UNAUTHENTICATED", message: "Sign in required" }, meta: { requestId } });
     return false;
+  }
+  if (request.method === "GET" && url.pathname === "/v1/github/installations/callback") {
+    const installationIdText = url.searchParams.get("installation_id");
+    const state = url.searchParams.get("state");
+    if (!installationIdText || !/^\d{1,20}$/.test(installationIdText) || !state || state.length > 256) {
+      sendJson(response, 400, requestId, { error: { code: "INVALID_CALLBACK", message: "Installation callback parameters are invalid" }, meta: { requestId } });
+      return true;
+    }
+    const stateHash = createHash("sha256").update(state).digest("hex");
+    const pending = await db.gitHubInstallationState.findUnique({ where: { stateHash } });
+    if (!pending || pending.userId !== user.id || pending.expiresAt <= new Date() || pending.consumedAt) {
+      sendJson(response, 400, requestId, { error: { code: "INSTALLATION_STATE_INVALID", message: "Installation state is invalid or expired" }, meta: { requestId } });
+      return true;
+    }
+    const consumed = await db.gitHubInstallationState.updateMany({
+      where: { id: pending.id, userId: user.id, consumedAt: null, expiresAt: { gt: new Date() } },
+      data: { consumedAt: new Date() }
+    });
+    if (consumed.count !== 1) {
+      sendJson(response, 400, requestId, { error: { code: "INSTALLATION_STATE_INVALID", message: "Installation state is invalid or expired" }, meta: { requestId } });
+      return true;
+    }
+    try {
+      const credentials = githubAppCredentials(process.env);
+      const installation = await getAppInstallation(BigInt(installationIdText), credentials);
+      const result = await db.$transaction(async (tx) => {
+        const existing = await tx.gitHubInstallation.findUnique({ where: { githubInstallationId: BigInt(installation.id) } });
+        if (existing && existing.workspaceId !== pending.workspaceId) throw new Error("INSTALLATION_ALREADY_BOUND");
+        const saved = await tx.gitHubInstallation.upsert({
+          where: { githubInstallationId: BigInt(installation.id) },
+          create: {
+            githubInstallationId: BigInt(installation.id), workspaceId: pending.workspaceId,
+            accountLogin: installation.account!.login, accountType: installation.account!.type,
+            permissions: installation.permissions, status: installation.suspended_at ? "REVOKED" : "ACTIVE",
+            suspendedAt: installation.suspended_at ? new Date(installation.suspended_at) : null
+          },
+          update: {
+            accountLogin: installation.account!.login, accountType: installation.account!.type,
+            status: installation.suspended_at ? "REVOKED" : "ACTIVE",
+            suspendedAt: installation.suspended_at ? new Date(installation.suspended_at) : null,
+            permissions: installation.permissions
+          },
+          select: { id: true, accountLogin: true, accountType: true, status: true }
+        });
+        await tx.auditEvent.create({
+          data: { workspaceId: pending.workspaceId, actorUserId: user.id, action: "github.installation.connected", targetType: "github_installation", targetId: saved.id, requestId }
+        });
+        return saved;
+      });
+      sendJson(response, 200, requestId, { data: { installation: result }, meta: { requestId } });
+    } catch (error) {
+      if ((error as Error).message === "INSTALLATION_ALREADY_BOUND") {
+        sendJson(response, 409, requestId, { error: { code: "INSTALLATION_ALREADY_BOUND", message: "This GitHub installation is already connected to another workspace" }, meta: { requestId } });
+      } else if (!process.env.GITHUB_APP_ID || !process.env.GITHUB_APP_PRIVATE_KEY) {
+        sendJson(response, 503, requestId, { error: { code: "GITHUB_NOT_CONFIGURED", message: "GitHub App is not configured" }, meta: { requestId } });
+      } else throw error;
+    }
+    return true;
+  }
+  const githubWorkspaceMatch = url.pathname.match(/^\/v1\/workspaces\/([^/]+)\/github(?:\/(repositories))?$/);
+  if (githubWorkspaceMatch) {
+    const workspaceId = decodeURIComponent(githubWorkspaceMatch[1]!);
+    const allowed = await authorizeWorkspace(db, user.id, workspaceId, "github:manage");
+    if (!allowed) {
+      sendJson(response, 404, requestId, { error: { code: "NOT_FOUND", message: "Resource not found" }, meta: { requestId } });
+      return true;
+    }
+    if (!githubWorkspaceMatch[2] && request.method === "POST") {
+      const appSlug = process.env.GITHUB_APP_SLUG;
+      if (!appSlug || !/^[a-z0-9-]+$/i.test(appSlug)) {
+        sendJson(response, 503, requestId, { error: { code: "GITHUB_NOT_CONFIGURED", message: "GitHub App slug is not configured" }, meta: { requestId } });
+        return true;
+      }
+      const state = randomBytes(32).toString("base64url");
+      await db.gitHubInstallationState.create({
+        data: { stateHash: createHash("sha256").update(state).digest("hex"), workspaceId, userId: user.id,
+          expiresAt: new Date(Date.now() + 10 * 60 * 1000) }
+      });
+      const installUrl = new URL(`https://github.com/apps/${appSlug}/installations/new`);
+      installUrl.searchParams.set("state", state);
+      sendJson(response, 201, requestId, { data: { installUrl: installUrl.toString(), expiresInSeconds: 600 }, meta: { requestId } });
+      return true;
+    }
+    if (githubWorkspaceMatch[2] === "repositories" && request.method === "GET") {
+      const installation = await db.gitHubInstallation.findFirst({
+        where: { workspaceId, status: "ACTIVE", suspendedAt: null }, orderBy: { createdAt: "desc" }, select: { id: true, githubInstallationId: true }
+      });
+      if (!installation) {
+        sendJson(response, 404, requestId, { error: { code: "GITHUB_NOT_CONNECTED", message: "No active GitHub installation is connected" }, meta: { requestId } });
+        return true;
+      }
+      try {
+        const token = await createInstallationToken(installation.githubInstallationId, githubAppCredentials(process.env));
+        const repositories = await listInstallationRepositories(token);
+        sendJson(response, 200, requestId, { data: { repositories: repositories.map((repo) => ({
+          id: repo.id, owner: repo.owner.login, name: repo.name, fullName: repo.full_name,
+          defaultBranch: repo.default_branch, isPrivate: repo.private, isArchived: repo.archived, permissions: repo.permissions
+        })) }, meta: { requestId } });
+      } catch {
+        sendJson(response, 502, requestId, { error: { code: "GITHUB_UNAVAILABLE", message: "GitHub repository discovery failed" }, meta: { requestId } });
+      }
+      return true;
+    }
+    if (githubWorkspaceMatch[2] === "repositories" && request.method === "POST") {
+      const body = objectBody(await readJson(request).catch(() => null));
+      const repoIdText = body && stringField(body, "repositoryId", 20);
+      if (!repoIdText || !/^\d+$/.test(repoIdText)) {
+        sendJson(response, 400, requestId, { error: { code: "INVALID_INPUT", message: "A numeric repositoryId is required" }, meta: { requestId } });
+        return true;
+      }
+      const installation = await db.gitHubInstallation.findFirst({
+        where: { workspaceId, status: "ACTIVE", suspendedAt: null }, orderBy: { createdAt: "desc" }
+      });
+      if (!installation) {
+        sendJson(response, 404, requestId, { error: { code: "GITHUB_NOT_CONNECTED", message: "No active GitHub installation is connected" }, meta: { requestId } });
+        return true;
+      }
+      try {
+        const token = await createInstallationToken(installation.githubInstallationId, githubAppCredentials(process.env));
+        const repos = await listInstallationRepositories(token);
+        const repo = repos.find((candidate) => String(candidate.id) === repoIdText);
+        if (!repo) {
+          sendJson(response, 404, requestId, { error: { code: "REPOSITORY_NOT_ACCESSIBLE", message: "Repository is not accessible to this installation" }, meta: { requestId } });
+          return true;
+        }
+        const saved = await db.$transaction(async (tx) => {
+          const connected = await tx.connectedRepository.upsert({
+            where: { installationId_githubRepositoryId: { installationId: installation.id, githubRepositoryId: BigInt(repo.id) } },
+            create: { installationId: installation.id, githubRepositoryId: BigInt(repo.id), ownerLogin: repo.owner.login,
+              name: repo.name, fullName: repo.full_name, defaultBranch: repo.default_branch, isPrivate: repo.private,
+              isArchived: repo.archived, permissions: repo.permissions },
+            update: { ownerLogin: repo.owner.login, name: repo.name, fullName: repo.full_name, defaultBranch: repo.default_branch,
+              isPrivate: repo.private, isArchived: repo.archived, permissions: repo.permissions },
+            select: { id: true, fullName: true, defaultBranch: true, isPrivate: true }
+          });
+          await tx.auditEvent.create({ data: { workspaceId, actorUserId: user.id, action: "github.repository.connected",
+            targetType: "repository", targetId: connected.id, requestId } });
+          return connected;
+        });
+        sendJson(response, 201, requestId, { data: { repository: saved }, meta: { requestId } });
+      } catch {
+        sendJson(response, 502, requestId, { error: { code: "GITHUB_UNAVAILABLE", message: "GitHub repository selection failed" }, meta: { requestId } });
+      }
+      return true;
+    }
+    sendJson(response, 405, requestId, { error: { code: "METHOD_NOT_ALLOWED", message: "Method not allowed" }, meta: { requestId } });
+    return true;
+  }
+  const repositoryRoute = url.pathname.match(/^\/v1\/workspaces\/([^/]+)\/github\/repositories\/([^/]+)(?:\/(branches|commits|pulls))?$/);
+  if (repositoryRoute) {
+    const workspaceId = decodeURIComponent(repositoryRoute[1]!);
+    const repositoryId = decodeURIComponent(repositoryRoute[2]!);
+    const allowed = await authorizeWorkspace(db, user.id, workspaceId, "github:manage");
+    if (!allowed) {
+      sendJson(response, 404, requestId, { error: { code: "NOT_FOUND", message: "Resource not found" }, meta: { requestId } });
+      return true;
+    }
+    const repository = await db.connectedRepository.findFirst({
+      where: { id: repositoryId, installation: { workspaceId, status: "ACTIVE", suspendedAt: null } },
+      include: { installation: { select: { githubInstallationId: true } } }
+    });
+    if (!repository) {
+      sendJson(response, 404, requestId, { error: { code: "NOT_FOUND", message: "Resource not found" }, meta: { requestId } });
+      return true;
+    }
+    const githubRepoId = Number(repository.githubRepositoryId);
+    if (!Number.isSafeInteger(githubRepoId)) {
+      sendJson(response, 503, requestId, { error: { code: "GITHUB_ID_UNSUPPORTED", message: "Repository ID cannot be safely scoped" }, meta: { requestId } });
+      return true;
+    }
+    let token: string;
+    try {
+      token = await createInstallationToken(repository.installation.githubInstallationId, githubAppCredentials(process.env), fetch, [githubRepoId]);
+    } catch {
+      sendJson(response, 502, requestId, { error: { code: "GITHUB_UNAVAILABLE", message: "GitHub authorization failed" }, meta: { requestId } });
+      return true;
+    }
+    const repoPath = `/repos/${encodeURIComponent(repository.ownerLogin)}/${encodeURIComponent(repository.name)}`;
+    const action = repositoryRoute[3];
+    if (action === "branches" && request.method === "GET") {
+      try {
+        const branches = await githubJsonRequest<Array<{ name: string; protected: boolean; commit: { sha: string } }>>(`${repoPath}/branches?per_page=100`, token);
+        sendJson(response, 200, requestId, { data: { branches: branches.map((branch) => ({ name: branch.name, protected: branch.protected, commitSha: branch.commit.sha })) }, meta: { requestId } });
+      } catch {
+        sendJson(response, 502, requestId, { error: { code: "GITHUB_UNAVAILABLE", message: "GitHub branch discovery failed" }, meta: { requestId } });
+      }
+      return true;
+    }
+    if (action === "commits" && request.method === "GET") {
+      const branch = url.searchParams.get("branch") ?? repository.defaultBranch;
+      if (!branch || branch.length > 255 || !safeGitRef(branch)) {
+        sendJson(response, 400, requestId, { error: { code: "INVALID_INPUT", message: "A valid branch is required" }, meta: { requestId } });
+        return true;
+      }
+      try {
+        const commits = await githubJsonRequest<Array<{ sha: string; commit: { message: string; author: { date: string } | null } }>>(`${repoPath}/commits?sha=${encodeURIComponent(branch)}&per_page=30`, token);
+        sendJson(response, 200, requestId, { data: { commits: commits.map((commit) => ({ sha: commit.sha, message: commit.commit.message, authoredAt: commit.commit.author?.date ?? null })) }, meta: { requestId } });
+      } catch {
+        sendJson(response, 502, requestId, { error: { code: "GITHUB_UNAVAILABLE", message: "GitHub commit discovery failed" }, meta: { requestId } });
+      }
+      return true;
+    }
+    if (action === "branches" && request.method === "POST") {
+      const body = objectBody(await readJson(request).catch(() => null));
+      const branchName = body && stringField(body, "branchName", 200);
+      const baseBranch = body && stringField(body, "baseBranch", 200);
+      const branch = branchName ?? "";
+      const base = baseBranch ?? repository.defaultBranch ?? "";
+      if (!branch.startsWith("codex/") || !safeGitRef(branch) || !safeGitRef(base) || branch === repository.defaultBranch) {
+        sendJson(response, 400, requestId, { error: { code: "INVALID_BRANCH", message: "Use a valid codex/ branch name and a valid base branch" }, meta: { requestId } });
+        return true;
+      }
+      try {
+        const baseRef = await githubJsonRequest<{ object: { sha: string } }>(`${repoPath}/git/ref/heads/${encodeURIComponent(base)}`, token);
+        const created = await githubJsonRequest<{ ref: string; object: { sha: string } }>(`${repoPath}/git/refs`, token,
+          { method: "POST", body: { ref: `refs/heads/${branch}`, sha: baseRef.object.sha } });
+        await db.auditEvent.create({ data: { workspaceId, actorUserId: user.id, action: "github.branch.created",
+          targetType: "repository", targetId: repository.id, requestId, metadata: { branch: created.ref, baseBranch: base, sha: created.object.sha } } });
+        sendJson(response, 201, requestId, { data: { branch: created.ref, commitSha: created.object.sha }, meta: { requestId } });
+      } catch (error) {
+        const status = (error as { status?: number }).status;
+        sendJson(response, status === 422 ? 409 : 502, requestId, { error: { code: status === 422 ? "BRANCH_EXISTS_OR_INVALID_BASE" : "GITHUB_UNAVAILABLE", message: status === 422 ? "Branch already exists or the base branch is invalid" : "GitHub branch creation failed" }, meta: { requestId } });
+      }
+      return true;
+    }
+    if (action === "commits" && request.method === "POST") {
+      const body = objectBody(await readJson(request, 6_500_000).catch(() => null));
+      const branch = body && stringField(body, "branch", 200);
+      const message = body && stringField(body, "message", 2000);
+      const files = body?.files;
+      const validBranch = !!branch && branch.startsWith("codex/") && safeGitRef(branch);
+      const validFiles = Array.isArray(files) && files.length > 0 && files.length <= 50 && files.every((entry) => {
+        const file = objectBody(entry);
+        const path = file && stringField(file, "path", 500);
+        return !!path && typeof file?.content === "string" && !path.startsWith("/") && !path.includes("\\")
+          && !path.split("/").some((part) => part === ".." || part === ".") && !/^\.git(?:\/|$)/i.test(path)
+          && !/^\.github\/workflows(?:\/|$)/i.test(path) && Buffer.byteLength(file.content, "utf8") <= 262_144;
+      });
+      if (!validBranch || !message || !validFiles) {
+        sendJson(response, 400, requestId, { error: { code: "INVALID_COMMIT", message: "Provide a codex/ branch, message, and up to 50 safe text files" }, meta: { requestId } });
+        return true;
+      }
+      const totalBytes = (files as Array<{ content: string }>).reduce((total, file) => total + Buffer.byteLength(file.content, "utf8"), 0);
+      if (totalBytes > 1_048_576) {
+        sendJson(response, 413, requestId, { error: { code: "PAYLOAD_TOO_LARGE", message: "Commit contents exceed 1 MiB" }, meta: { requestId } });
+        return true;
+      }
+      try {
+        const branchInfo = await githubJsonRequest<{ protected: boolean }>(`${repoPath}/branches/${encodeURIComponent(branch!)}`, token);
+        if (branchInfo.protected) {
+          sendJson(response, 403, requestId, { error: { code: "PROTECTED_BRANCH", message: "Direct commits to protected branches are blocked" }, meta: { requestId } });
+          return true;
+        }
+        const ref = await githubJsonRequest<{ object: { sha: string } }>(`${repoPath}/git/ref/heads/${encodeURIComponent(branch!)}`, token);
+        const baseCommit = await githubJsonRequest<{ tree: { sha: string } }>(`${repoPath}/git/commits/${ref.object.sha}`, token);
+        const tree = [] as Array<{ path: string; mode: "100644"; type: "blob"; sha: string }>;
+        for (const item of files as Array<{ path: string; content: string }>) {
+          const blob = await githubJsonRequest<{ sha: string }>(`${repoPath}/git/blobs`, token, { method: "POST", body: { content: item.content, encoding: "utf-8" } });
+          tree.push({ path: item.path, mode: "100644", type: "blob", sha: blob.sha });
+        }
+        const newTree = await githubJsonRequest<{ sha: string }>(`${repoPath}/git/trees`, token, { method: "POST", body: { base_tree: baseCommit.tree.sha, tree } });
+        const commit = await githubJsonRequest<{ sha: string }>(`${repoPath}/git/commits`, token, { method: "POST", body: { message, tree: newTree.sha, parents: [ref.object.sha] } });
+        await githubJsonRequest(`${repoPath}/git/refs/heads/${encodeURIComponent(branch!)}`, token, { method: "PATCH", body: { sha: commit.sha, force: false } });
+        await db.auditEvent.create({ data: { workspaceId, actorUserId: user.id, action: "github.commit.pushed",
+          targetType: "repository", targetId: repository.id, requestId, metadata: { branch, commitSha: commit.sha, fileCount: tree.length } } });
+        sendJson(response, 201, requestId, { data: { branch, commitSha: commit.sha, fileCount: tree.length }, meta: { requestId } });
+      } catch (error) {
+        const status = (error as { status?: number }).status;
+        sendJson(response, status === 409 || status === 422 ? 409 : 502, requestId, { error: { code: status === 409 || status === 422 ? "BRANCH_UPDATE_CONFLICT" : "GITHUB_UNAVAILABLE", message: status === 409 || status === 422 ? "Branch changed during commit creation" : "GitHub commit creation failed" }, meta: { requestId } });
+      }
+      return true;
+    }
+    if (action === "pulls" && request.method === "POST") {
+      const body = objectBody(await readJson(request).catch(() => null));
+      const title = body && stringField(body, "title", 250);
+      const head = body && stringField(body, "head", 200);
+      const base = body && stringField(body, "base", 200);
+      const description = body?.body;
+      if (!title || !head?.startsWith("codex/") || !safeGitRef(head) || !base || !safeGitRef(base)
+        || (description !== undefined && (typeof description !== "string" || description.length > 10_000))) {
+        sendJson(response, 400, requestId, { error: { code: "INVALID_PULL_REQUEST", message: "Valid title, codex/ head branch, base branch and description are required" }, meta: { requestId } });
+        return true;
+      }
+      try {
+        const pull = await githubJsonRequest<{ number: number; html_url: string; state: string }>(`${repoPath}/pulls`, token,
+          { method: "POST", body: { title, head, base, body: description ?? "" } });
+        await db.auditEvent.create({ data: { workspaceId, actorUserId: user.id, action: "github.pull_request.created",
+          targetType: "repository", targetId: repository.id, requestId, metadata: { number: pull.number, head, base } } });
+        sendJson(response, 201, requestId, { data: { number: pull.number, url: pull.html_url, state: pull.state }, meta: { requestId } });
+      } catch (error) {
+        const status = (error as { status?: number }).status;
+        sendJson(response, status === 422 ? 409 : 502, requestId, { error: { code: status === 422 ? "PULL_REQUEST_CONFLICT" : "GITHUB_UNAVAILABLE", message: status === 422 ? "GitHub rejected the pull request" : "GitHub pull request creation failed" }, meta: { requestId } });
+      }
+      return true;
+    }
+    if (action === "pulls" && request.method === "GET") {
+      const number = url.searchParams.get("number");
+      if (!number || !/^\d{1,10}$/.test(number)) {
+        sendJson(response, 400, requestId, { error: { code: "INVALID_INPUT", message: "A pull request number is required" }, meta: { requestId } });
+        return true;
+      }
+      try {
+        const pull = await githubJsonRequest<{ number: number; html_url: string; state: string; merged: boolean; head: { ref: string; sha: string }; base: { ref: string }; mergeable: boolean | null }>(`${repoPath}/pulls/${number}`, token);
+        sendJson(response, 200, requestId, { data: { number: pull.number, url: pull.html_url, state: pull.state, merged: pull.merged,
+          head: { branch: pull.head.ref, sha: pull.head.sha }, baseBranch: pull.base.ref, mergeable: pull.mergeable }, meta: { requestId } });
+      } catch {
+        sendJson(response, 502, requestId, { error: { code: "GITHUB_UNAVAILABLE", message: "GitHub pull request lookup failed" }, meta: { requestId } });
+      }
+      return true;
+    }
+    sendJson(response, 405, requestId, { error: { code: "METHOD_NOT_ALLOWED", message: "Method not allowed" }, meta: { requestId } });
+    return true;
   }
   if (request.method === "POST" && url.pathname === "/v1/invitations/accept") {
     const body = objectBody(await readJson(request).catch(() => null));

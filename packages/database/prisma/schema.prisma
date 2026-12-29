@@ -22,6 +22,7 @@ model User {
   ownedOrganizations Organization[] @relation("OrganizationOwner")
   workspaceMemberships WorkspaceMember[]
   sentInvitations WorkspaceInvitation[] @relation("InvitationSender")
+  githubInstallationStates GitHubInstallationState[]
 
   @@unique([email])
   @@map("user")
@@ -102,11 +103,79 @@ model Workspace {
   projects       Project[]
   invitations    WorkspaceInvitation[]
   auditEvents    AuditEvent[]
+  githubInstallations GitHubInstallation[]
+  githubInstallationStates GitHubInstallationState[]
   createdAt      DateTime              @default(now())
   updatedAt      DateTime              @updatedAt
 
   @@unique([organizationId, slug])
   @@index([organizationId])
+}
+
+enum GitHubInstallationStatus {
+  ACTIVE
+  REVOKED
+}
+
+model GitHubInstallationState {
+  id          String    @id @default(cuid())
+  stateHash   String    @unique
+  workspaceId String
+  workspace   Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  userId      String
+  user        User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  expiresAt   DateTime
+  consumedAt  DateTime?
+  createdAt   DateTime  @default(now())
+
+  @@index([workspaceId, expiresAt])
+}
+
+model GitHubInstallation {
+  id                   String                    @id @default(cuid())
+  githubInstallationId BigInt                    @unique
+  workspaceId          String
+  workspace            Workspace                 @relation(fields: [workspaceId], references: [id], onDelete: Restrict)
+  accountLogin         String
+  accountType          String
+  status               GitHubInstallationStatus @default(ACTIVE)
+  suspendedAt          DateTime?
+  permissions          Json
+  createdAt            DateTime                  @default(now())
+  updatedAt            DateTime                  @updatedAt
+  repositories         ConnectedRepository[]
+
+  @@index([workspaceId, status])
+}
+
+model ConnectedRepository {
+  id                   String             @id @default(cuid())
+  installationId       String
+  installation         GitHubInstallation @relation(fields: [installationId], references: [id], onDelete: Restrict)
+  githubRepositoryId   BigInt
+  ownerLogin           String
+  name                 String
+  fullName             String
+  defaultBranch        String?
+  isPrivate            Boolean
+  isArchived           Boolean             @default(false)
+  permissions          Json
+  connectedAt          DateTime            @default(now())
+  updatedAt            DateTime            @updatedAt
+
+  @@unique([installationId, githubRepositoryId])
+  @@index([ownerLogin, name])
+}
+
+model GitHubWebhookDelivery {
+  id          String   @id
+  event       String
+  action      String?
+  receivedAt  DateTime @default(now())
+  processedAt DateTime?
+  status      String
+
+  @@index([receivedAt])
 }
 
 model WorkspaceMember {
