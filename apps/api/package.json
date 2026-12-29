@@ -1,0 +1,14 @@
+{
+  "name": "@platform/api",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "check": "tsc -p tsconfig.json --noEmit",
+    "test": "node --experimental-strip-types --test test/*.test.ts",
+    "start": "node dist/src/main.js"
+  },
+  "devDependencies": {
+    "@types/node": "24.10.0"
+  }
+}

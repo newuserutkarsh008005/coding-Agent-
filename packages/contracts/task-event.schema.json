@@ -1,0 +1,18 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://platform.example.invalid/schemas/task-event.v1.json",
+  "title": "TaskEventV1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["version", "eventId", "taskId", "requestId", "sequence", "occurredAt", "type", "payload"],
+  "properties": {
+    "version": { "const": 1 },
+    "eventId": { "type": "string", "format": "uuid" },
+    "taskId": { "type": "string", "format": "uuid" },
+    "requestId": { "type": "string", "minLength": 1 },
+    "sequence": { "type": "integer", "minimum": 1 },
+    "occurredAt": { "type": "string", "format": "date-time" },
+    "type": { "type": "string", "minLength": 1 },
+    "payload": { "type": "object" }
+  }
+}

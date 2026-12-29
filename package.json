@@ -1,0 +1,16 @@
+{
+  "name": "ai-software-engineering-platform",
+  "private": true,
+  "packageManager": "pnpm@10.29.3",
+  "engines": { "node": ">=24 <25" },
+  "scripts": {
+    "build": "turbo run build",
+    "check": "turbo run check",
+    "test": "turbo run test",
+    "db:validate": "pnpm --filter @platform/database db:validate"
+  },
+  "devDependencies": {
+    "turbo": "2.6.0",
+    "typescript": "5.9.3"
+  }
+}

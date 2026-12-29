@@ -1,0 +1,2 @@
+-- Phase 0 baseline: no domain tables exist yet.
+-- Domain migrations are introduced in their owning roadmap phases.
