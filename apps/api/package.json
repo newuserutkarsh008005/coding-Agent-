@@ -9,6 +9,11 @@
     "start": "node dist/src/main.js"
   },
   "devDependencies": {
-    "@types/node": "24.10.0"
+    "@types/node": "24.10.0",
+    "auth": "1.7.32"
+  },
+  "dependencies": {
+    "@platform/database": "workspace:*",
+    "better-auth": "1.7.32"
   }
 }

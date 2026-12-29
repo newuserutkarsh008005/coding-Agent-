@@ -13,7 +13,8 @@ Use a modular monolith API with separate cloud worker processes. The roadmap rec
 - Approved: Next.js, TypeScript, Tailwind, a component system, pnpm workspaces, Turborepo, versioned REST/OpenAPI, shared event schemas, PostgreSQL-backed task queue, Prisma schema and migrations, GitHub App integration, and isolated cloud workers behind a provider interface.
 - Candidate, not selected: GitHub Actions hosted runners as the first worker adapter; Gemini/Groq as AI provider adapters. Do not treat either as a committed provider choice.
 - Resolved for the Phase 0 foundation: Node.js 24 and the built-in HTTP server for the initial API route, per `docs/decisions/0001-phase-0-runtime.md`. Reassess the HTTP layer before Phase 1.
-- Unresolved Phase 0 decisions: identity/session provider, component library, exact supported customer repository stack, cloud worker provider and egress controls, AI provider/model, hosting, storage, preview provider, CI provider/account details, exact free-tier terms, and full event delivery semantics. Record the decision and rationale in `docs/decisions/` before depending on it. Never silently substitute a different stack.
+- Resolved for beta identity design: Better Auth with Prisma, GitHub social sign-in, passwordless email links and Brevo transactional delivery, per `docs/decisions/0002-beta-auth-and-email.md`. These are design decisions; authentication is implemented in Phase 1.
+- Unresolved Phase 0 decisions: session details, component library, exact supported customer repository stack, cloud worker provider and egress controls, AI provider/model, hosting, storage, preview provider, CI provider/account details, exact free-tier terms, and full event delivery semantics. Record the decision and rationale in `docs/decisions/` before depending on it. Never silently substitute a different stack.
 
 ## Ownership and contracts
 

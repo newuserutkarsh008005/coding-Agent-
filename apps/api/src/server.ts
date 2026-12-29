@@ -29,7 +29,26 @@ export function handleRequest(request: IncomingMessage, response: ServerResponse
   }));
 }
 
-export function createApiServer() {
-  return createServer(handleRequest);
+export function createApiServer(authHandler?: (request: IncomingMessage, response: ServerResponse) => Promise<void>) {
+  return createServer((request, response) => {
+    if (authHandler && request.url?.startsWith("/v1/auth/")) {
+      void authHandler(request, response).catch(() => {
+        if (!response.headersSent) {
+          const requestId = requestIdFromHeader(request.headers["x-request-id"]);
+          response.setHeader("content-type", "application/json; charset=utf-8");
+          response.setHeader("x-request-id", requestId);
+          response.writeHead(500);
+          response.end(JSON.stringify({
+            error: { code: "INTERNAL_ERROR", message: "Authentication request failed" },
+            meta: { requestId }
+          }));
+        } else {
+          response.destroy();
+        }
+      });
+      return;
+    }
+    handleRequest(request, response);
+  });
 }
 
