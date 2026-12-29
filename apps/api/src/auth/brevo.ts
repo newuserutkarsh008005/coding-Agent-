@@ -20,6 +20,21 @@ export async function sendSignInLink(
   config: BrevoConfig,
   send: typeof fetch = fetch
 ): Promise<void> {
+  await sendTransactionalEmail({
+    email,
+    url,
+    subject: "Sign in to AI Software Engineering Platform",
+    html: `<p>Use this link to sign in:</p><p><a href="${escapeHtml(url)}">Sign in</a></p><p>If you did not request it, ignore this email.</p>`,
+    text: `Use this link to sign in: ${url}\nIf you did not request it, ignore this email.`
+  }, config, send);
+}
+
+export async function sendTransactionalEmail(
+  message: { email: string; url: string; subject: string; html: string; text: string },
+  config: BrevoConfig,
+  send: typeof fetch = fetch
+): Promise<void> {
+  const { email, url } = message;
   const parsed = new URL(url);
   if (parsed.protocol !== "https:" && !(parsed.protocol === "http:" && parsed.hostname === "localhost")) {
     throw new Error("Sign-in link must use HTTPS outside localhost");
@@ -33,9 +48,9 @@ export async function sendSignInLink(
     body: JSON.stringify({
       sender: { email: config.senderEmail, name: config.senderName },
       to: [{ email }],
-      subject: "Sign in to AI Software Engineering Platform",
-      htmlContent: `<p>Use this link to sign in:</p><p><a href="${escapeHtml(url)}">Sign in</a></p><p>If you did not request it, ignore this email.</p>`,
-      textContent: `Use this link to sign in: ${url}\nIf you did not request it, ignore this email.`
+      subject: message.subject,
+      htmlContent: message.html,
+      textContent: message.text
     })
   });
   if (!response.ok) {

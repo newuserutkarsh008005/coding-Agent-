@@ -1,5 +1,7 @@
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { randomUUID } from "node:crypto";
+import type { PrismaClient } from "@platform/database";
+import { handlePlatformRoute } from "./routes.ts";
 
 const MAX_REQUEST_ID_LENGTH = 128;
 
@@ -22,6 +24,13 @@ export function handleRequest(request: IncomingMessage, response: ServerResponse
     return;
   }
 
+  if (request.method === "GET" && (request.url === "/" || request.url === "/auth/callback")) {
+    response.setHeader("content-type", "text/html; charset=utf-8");
+    response.writeHead(200);
+    response.end("<!doctype html><html lang=\"en\"><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width\"><title>Sign-in complete</title><main><h1>Sign-in link verified</h1><p>Your session is active in this browser. The web application is not connected yet.</p><p>You can check the authenticated account at <a href=\"/v1/me\">/v1/me</a>.</p></main></html>");
+    return;
+  }
+
   response.writeHead(404);
   response.end(JSON.stringify({
     error: { code: "NOT_FOUND", message: "Route not found" },
@@ -29,9 +38,13 @@ export function handleRequest(request: IncomingMessage, response: ServerResponse
   }));
 }
 
-export function createApiServer(authHandler?: (request: IncomingMessage, response: ServerResponse) => Promise<void>) {
+export function createApiServer(
+  authHandler?: (request: IncomingMessage, response: ServerResponse) => Promise<void>,
+  database?: PrismaClient
+) {
   return createServer((request, response) => {
-    if (authHandler && request.url?.startsWith("/v1/auth/")) {
+    const requestId = requestIdFromHeader(request.headers["x-request-id"]);
+    if (authHandler && request.url?.startsWith("/v1/auth")) {
       void authHandler(request, response).catch(() => {
         if (!response.headersSent) {
           const requestId = requestIdFromHeader(request.headers["x-request-id"]);
@@ -45,6 +58,21 @@ export function createApiServer(authHandler?: (request: IncomingMessage, respons
         } else {
           response.destroy();
         }
+      });
+      return;
+    }
+    if (database && request.url?.startsWith("/v1/") && request.url !== "/v1/health") {
+      void handlePlatformRoute(request, response, database, requestId).catch(() => {
+        if (!response.headersSent) {
+          response.writeHead(500, {
+            "content-type": "application/json; charset=utf-8",
+            "cache-control": "no-store",
+            "x-request-id": requestId
+          });
+          response.end(JSON.stringify({
+            error: { code: "INTERNAL_ERROR", message: "Request failed" }, meta: { requestId }
+          }));
+        } else response.destroy();
       });
       return;
     }
