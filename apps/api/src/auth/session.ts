@@ -1,8 +1,8 @@
 import { fromNodeHeaders } from "better-auth/node";
-import { auth } from "./config.ts";
 import type { PrismaClient } from "@platform/database";
 
 export async function getCurrentUser(headers: NodeJS.Dict<string | string[]>, db: PrismaClient) {
+  const { auth } = await import("./config.ts");
   const session = await auth.api.getSession({ headers: fromNodeHeaders(headers) });
   if (!session || !session.user.emailVerified) return null;
   const activeUser = await db.user.findFirst({

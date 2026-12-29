@@ -1,0 +1,85 @@
+import assert from "node:assert/strict";
+import { createHash, randomUUID } from "node:crypto";
+import { test } from "node:test";
+import type { IncomingMessage, ServerResponse } from "node:http";
+import { PrismaClient } from "@platform/database";
+import { handlePlatformRoute } from "../src/routes.ts";
+
+const db = new PrismaClient();
+
+function invoke(method: string, url: string, user: { id: string; email: string; name: string }, body?: unknown) {
+  const headers = new Map<string, string>();
+  let status = 0;
+  let responseBody: unknown;
+  const request = {
+    method, url, headers: {},
+    async *[Symbol.asyncIterator]() {
+      if (body !== undefined) yield Buffer.from(JSON.stringify(body));
+    }
+  } as unknown as IncomingMessage;
+  const response = {
+    setHeader(name: string, value: string) { headers.set(name, value); },
+    writeHead(code: number) { status = code; },
+    end(value: string) { responseBody = JSON.parse(value); }
+  } as unknown as ServerResponse;
+  const resolveUser = async () => user;
+  return handlePlatformRoute(request, response, db, randomUUID(), resolveUser)
+    .then(() => ({ status, headers, body: responseBody as Record<string, any> }));
+}
+
+test("workspace APIs enforce tenant roles and invitations are scoped, single-use, and audited", async (context) => {
+  try {
+    await db.$connect();
+  } catch {
+    context.skip("PostgreSQL is unavailable; CI runs this test with its disposable PostgreSQL service");
+    return;
+  }
+  const suffix = randomUUID();
+  const owner = await db.user.create({ data: { id: randomUUID(), email: `owner-${suffix}@example.test`, name: "Owner", emailVerified: true } });
+  const member = await db.user.create({ data: { id: randomUUID(), email: `member-${suffix}@example.test`, name: "Member", emailVerified: true } });
+  const outsider = await db.user.create({ data: { id: randomUUID(), email: `outsider-${suffix}@example.test`, name: "Outsider", emailVerified: true } });
+  const organization = await db.organization.create({ data: { name: "Test", slug: `org-${suffix}`, ownerUserId: owner.id } });
+  const workspace = await db.workspace.create({ data: { organizationId: organization.id, name: "Test", slug: "default" } });
+  await db.workspaceMember.createMany({ data: [
+    { workspaceId: workspace.id, userId: owner.id, role: "OWNER" },
+    { workspaceId: workspace.id, userId: member.id, role: "MEMBER" }
+  ] });
+  const ownerUser = { id: owner.id, email: owner.email, name: owner.name };
+  const memberUser = { id: member.id, email: member.email, name: member.name };
+  const outsiderUser = { id: outsider.id, email: outsider.email, name: outsider.name };
+
+  const allowed = await invoke("GET", `/v1/workspaces/${workspace.id}`, ownerUser);
+  assert.equal(allowed.status, 200);
+  const denied = await invoke("GET", `/v1/workspaces/${workspace.id}`, outsiderUser);
+  assert.equal(denied.status, 404);
+  const memberCreate = await invoke("POST", `/v1/workspaces/${workspace.id}/projects`, memberUser, { name: "Blocked", slug: `blocked-${suffix}` });
+  assert.equal(memberCreate.status, 404);
+  const ownerCreate = await invoke("POST", `/v1/workspaces/${workspace.id}/projects`, ownerUser, { name: "Allowed", slug: `allowed-${suffix}` });
+  assert.equal(ownerCreate.status, 201);
+
+  const token = randomUUID();
+  const tokenHash = createHash("sha256").update(token).digest("hex");
+  const invitation = await db.workspaceInvitation.create({
+    data: { workspaceId: workspace.id, emailNormalized: member.email.toLowerCase(), role: "MEMBER", tokenHash, invitedByUserId: owner.id, expiresAt: new Date(Date.now() + 60_000) }
+  });
+  const wrongEmail = await invoke("POST", "/v1/invitations/accept", outsiderUser, { token });
+  assert.equal(wrongEmail.status, 404);
+  const accepted = await invoke("POST", "/v1/invitations/accept", memberUser, { token });
+  assert.equal(accepted.status, 200);
+  const reused = await invoke("POST", "/v1/invitations/accept", memberUser, { token });
+  assert.equal(reused.status, 404);
+  const audit = await db.auditEvent.findFirst({ where: { workspaceId: workspace.id, targetId: invitation.id, action: "invitation.accepted" } });
+  assert(audit);
+
+  await db.user.update({ where: { id: outsider.id }, data: { deactivatedAt: new Date() } });
+  await db.$transaction(async (tx) => {
+    await tx.auditEvent.deleteMany({ where: { workspaceId: workspace.id } });
+    await tx.workspaceInvitation.deleteMany({ where: { workspaceId: workspace.id } });
+    await tx.workspaceMember.deleteMany({ where: { workspaceId: workspace.id } });
+    await tx.workspace.delete({ where: { id: workspace.id } });
+    await tx.organization.delete({ where: { id: organization.id } });
+    await tx.user.deleteMany({ where: { id: { in: [owner.id, member.id, outsider.id] } } });
+  });
+});
+
+test.after(async () => db.$disconnect());

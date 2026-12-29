@@ -2,7 +2,7 @@ import { createHash, randomBytes } from "node:crypto";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import type { PrismaClient, WorkspaceRole } from "@platform/database";
 import { authorizeWorkspace } from "./authorization.ts";
-import { getCurrentUser } from "./auth/session.ts";
+import type { getCurrentUser as GetCurrentUser } from "./auth/session.ts";
 import { brevoConfigFromEnv, sendTransactionalEmail } from "./auth/brevo.ts";
 import { objectBody, readJson, sendJson, stringField } from "./http.ts";
 
@@ -13,10 +13,14 @@ export async function handlePlatformRoute(
   request: IncomingMessage,
   response: ServerResponse,
   db: PrismaClient,
-  requestId: string
+  requestId: string,
+  resolveUser: typeof GetCurrentUser = async (headers, database) => {
+    const { getCurrentUser } = await import("./auth/session.ts");
+    return getCurrentUser(headers, database);
+  }
 ): Promise<boolean> {
   const url = new URL(request.url ?? "/", "http://localhost");
-  const user = await getCurrentUser(request.headers, db);
+  const user = await resolveUser(request.headers, db);
   if (url.pathname === "/v1/me" && request.method === "GET") {
     if (!user) {
       sendJson(response, 401, requestId, { error: { code: "UNAUTHENTICATED", message: "Sign in required" }, meta: { requestId } });

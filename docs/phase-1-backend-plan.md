@@ -15,5 +15,8 @@ The frontend Phase 1 workstream is separate. Backend Phase 1 completion requires
 - Local `pnpm check`, `pnpm build`, and `pnpm test` passed after this schema change. Six API tests passed.
 - Generated migration SQL matches a fresh Prisma diff from an empty database to the current schema.
 - GitHub Actions run `52524956292` completed successfully after commit `15ffec1`. It applied the migration to disposable PostgreSQL, then passed check, build, and test.
-- Real GitHub OAuth, Brevo sender delivery, session revocation, tenant/role API behavior, invitations, audit, retention, and cross-tenant API tests remain open.
+- GitHub Actions run `52531348695` completed successfully after commit `73c55d0`. It applied the migration and passed check, build, and test with auth configuration isolated from unit tests.
+- The user verified passwordless email sign-in against the configured database: the magic-link request returned success, the link opened the API callback, and `GET /v1/me` returned the authenticated account. The response was then changed to omit email; that privacy change is included in the passing run.
+- Added a PostgreSQL-backed API integration test covering workspace tenant denial, member role limits, invitation email ownership, single-use acceptance and audit creation. It skips when PostgreSQL is unavailable locally and runs in CI after the disposable service migration.
+- Real GitHub OAuth, session revocation, role mutation/removal, invitation email delivery/revocation/expiry, retention, and passing execution of the new tenant integration test remain open.
 - The existing Phase 0 CI workflow applies all migrations to a disposable PostgreSQL service when these changes are pushed. A passing run will verify migration application, not the remaining Phase 1 behavior.
